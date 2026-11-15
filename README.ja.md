@@ -1,6 +1,6 @@
 # /last30days
 
-[English](README.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | 日本語 | [简体中文](README.zh-CN.md)
+[English](README.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | 日本語 | [简体中文](README.zh-CN.md) | [العربية](README.ar.md)
 
 <p align="center">
   <img src="media/pr-assets/last30days-ad.gif" width="720" alt="last30days - an AI agent-led search engine that searches people, not editors" />
@@ -76,9 +76,10 @@ CEOと会うとして、直近30日間のツイートと YouTube の文字起こ
 | **Hacker News** | 開発者の総意。825ポイント、899コメント。技術寄りの人たちが本気で議論している場所です。 |
 | **Polymarket** | 意見ではなく、オッズ。実際のお金が裏付けています。アルバムの売上に96%、買収に4%といった具合です。 |
 | **GitHub** | 人物について: PRの勢い、スター数の多いリポジトリ、リリースノート。トピックについて: Issue と Discussion。 |
-| **Digg** | Digg の AI と Tech セクションから集めたストーリークラスター。X の投稿を出典をたどれるインライン引用として付け、X の認証は不要です。`digg-pp-cli` が PATH にあると自動的に有効になります。 |
+| **Digg** | Digg のすべてのトピック(AI、テック、世界とビジネス、スポーツ、科学、ゲーム、エンタメ)から集めたストーリークラスター。Digg Score の順に並び、X の投稿を出典をたどれるインライン引用として付け、X の認証は不要です。`digg-pp-cli` が PATH にあると自動的に有効になります。古い `digg-pp-cli` も引き続き動作しますが、対象は AI とテックのみで、スコアは付きません。 |
 | **arXiv** | 話題の裏側にある論文。対象期間に出た新しい研究が、無料・APIキーなしで手に入ります。`arxiv-pp-cli` が PATH にあると自動的に有効になります(初回セットアップでインストールされます)。 |
 | **Techmeme** | テックニュースの編集レイヤーを、対象の30日間に絞って取得します。無料・APIキーなし。`techmeme-pp-cli` が PATH にあると自動的に有効になります(初回セットアップでインストールされます)。 |
+| **Yahoo Finance** | 企業に対する市場の評価。対象の30日間の株価の変動を、米国上場銘柄では S&P 500 と並べて示します。無料・APIキーなし。トピックが上場企業またはその経営トップで、`yahoo-finance-pp-cli` が PATH にあるときに表示されます(初回セットアップでインストールされます)。 |
 | **LinkedIn** | ビジネス面のシグナル。投稿と記事を拾い、記事は強いシグナルとして重み付けします。 |
 | **Meta Ads** | ブランドが費用を払って発信しているメッセージ。今月配信を開始した Meta 広告のコピー、プロモコード、音声の書き起こしを拾います。 |
 | **StockTwits** | トレーダーの温度感。調べる対象が銘柄コードや暗号資産のときに自動で有効になります。 |
@@ -94,6 +95,7 @@ CEOと会うとして、直近30日間のツイートと YouTube の文字起こ
 | **Amazon** | 商品の評価、価格、カスタマーレビュー。任意で有効にし、認証済みの `brightdata` CLI が必要です。Bright Data のクレジットを使用します。 |
 | **DripStack** | 公開 API で金融ニュースレターとアナリストの記事を検索します。キーは不要です。`--search dripstack` または `INCLUDE_SOURCES=dripstack` で有効にします。 |
 | **求人 / 採用ページ** | 企業の注力分野を示す公開求人。`--hiring-signals`、`--search jobs`、または調査計画で選択します。 |
+| **特許** | 企業が出願した米国特許の新規公開を、製品が出る前に何を作っているかを示す根拠として扱います。無料、API キー不要。トピックが企業のときに表示されます。 |
 | **ローカルコーパス** | ローカルの Markdown・テキストファイル。`pdftotext` が PATH 上にあれば PDF も対象です。`--corpus` または `LAST30DAYS_CORPUS_DIRS` で有効にします。 |
 | **Web** | 編集記事や、ブログの比較記事。数あるシグナルの1つであって、唯一のものではありません。 |
 
@@ -109,7 +111,9 @@ CEOと会うとして、直近30日間のツイートと YouTube の文字起こ
 
 **採用シグナルを読むために。** `/last30days Listen Labs --hiring-signals` — 現在の求人ページやキャリアページが、注力領域の変化を示す引用可能な根拠になります。エンタープライズ向けセキュリティ、カスタマーサクセス、インフラ、プロダクト拡張といった採用の動きです。レポートが述べるのは「採用が何を示唆しているように見えるか」であって、「ロードマップが何を出すか」ではありません。
 
-**ピークを迎える前の話題を見つけるために。** `/last30days what's exploding in AI agents?` と尋ねると、スキルはディスカバリーモードに切り替わります。エンジンが Reddit のカテゴリー一覧、Hacker News のフロントページとベストストーリー、Digg の AI と Tech のフィード、そして認証済みであれば X を横断してさらいます。次にエージェントが候補を審査し(名前の妥当性、ノイズの除去、記事になるか)、ポッドキャストや X 記事の切り口を書きます。最後に、勢いの強さで並べた5〜10件のトピックが返ってきます。各結果には情報源をまたいだ数値、モメンタムのラベル、そしてそのまま実行できる `/last30days "<topic>"` が付いてきます。
+**企業の出願を見るために。** `/last30days Nvidia` は、指定期間内のその企業の米国特許の新規公開も根拠として含めます。企業がまだ発表していない製品や方向性が、レポートに現れることがあります。
+
+**ピークを迎える前の話題を見つけるために。** `/last30days what's exploding in AI agents?` と尋ねると、スキルはディスカバリーモードに切り替わります。エンジンが Reddit のカテゴリー一覧、Hacker News のフロントページとベストストーリー、Digg のストーリー、そして認証済みであれば X を横断してさらいます。次にエージェントが候補を審査し(名前の妥当性、ノイズの除去、記事になるか)、ポッドキャストや X 記事の切り口を書きます。最後に、勢いの強さで並べた5〜10件のトピックが返ってきます。各結果には情報源をまたいだ数値、モメンタムのラベル、そしてそのまま実行できる `/last30days "<topic>"` が付いてきます。
 
 **何かが出たとき。** `/last30days Kanye West` — イギリスがビザを却下、Wireless Festival は中止、スポンサーは離脱。それでも BULLY は Billboard 初登場2位。Fantano は「Yay sabbatical」から復帰してレビューを公開(65.3万回再生)。SoFi Homecoming では Lauryn Hill と Travis Scott を迎えて44曲を披露。Polymarket では「Kanye はまたツイートするか?」が「はい」86%。Reddit のスレッド23件、YouTube の動画17本、アップボート8.6万件。
 
@@ -265,8 +269,8 @@ Reddit(コメント込み)、Hacker News、Polymarket、GitHub はすぐに使�
 
 | 情報源 | 必要なもの | 費用 |
 |---------|---------------|------|
-| Reddit(コメント込み)+ HN + Polymarket + GitHub + StockTwits | 不要 | 無料 |
-| arXiv + Techmeme | 無料のCLI。初回セットアップが自動でインストールします | 無料 |
+| Reddit(コメント込み)+ HN + Polymarket + GitHub + StockTwits + 企業の特許出願 | 不要 | 無料 |
+| arXiv + Techmeme + Yahoo Finance | 無料のCLI。初回セットアップが自動でインストールします | 無料 |
 | X / Twitter | 公式 X API 用に `X_BEARER_TOKEN` を設定（最近の投稿、およそ直近 1 週間分。X 開発者プロジェクトにフルアーカイブ検索のアクセスがある場合を除く。Grok Bot ではボットの組み込み X ツールの次のバックアップ、それ以外のホストでは `LAST30DAYS_X_BACKEND=xapi` でオプトイン）するか、任意のブラウザで x.com にログインするか、`XQUIK_API_KEY` / `XAI_API_KEY` を設定 | X API のクレジットはご自身の X 開発者プロジェクトから消費。ブラウザのクッキーは無料。その他のキーの料金は提供元によります |
 | YouTube | `brew install yt-dlp` | 無料 |
 | Bluesky | bsky.app のアプリパスワード | 無料 |

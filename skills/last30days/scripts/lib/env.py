@@ -1031,7 +1031,7 @@ def _discover_and_apply_x_credentials(config: dict[str, Any]) -> None:
     this returns before ANY leg, for every cookie domain, unless the pin is
     ``bird`` (the one path that re-enables discovery for that run).
     """
-    if not x_policy(config).cookie_discovery:
+    if not x_policy(config).cookie_discovery or cookie_access_denied(config):
         return
 
     from . import agentcookie, chrome_cdp
@@ -1087,6 +1087,21 @@ COOKIE_BROWSER_NAMES = (
 )
 
 
+def cookie_access_denied(config: dict[str, Any]) -> bool:
+    """An explicit refusal blocks native, CDP, and sidecar cookie discovery.
+
+    Missing consent keeps each source's existing opt-in/default policy.
+    A present but unrecognized consent value fails closed, as native reads do.
+    This does not disable credentials supplied directly by the user.
+    """
+    if str(config.get("FROM_BROWSER") or "").strip().lower() == "off":
+        return True
+    consent = config.get("BROWSER_CONSENT")
+    return consent is not None and str(consent).strip().lower() not in {
+        "1", "true", "yes", "on",
+    }
+
+
 def cookie_extraction_browsers(config: dict[str, Any]) -> list[str]:
     """Browsers to try for cookie extraction, honoring FROM_BROWSER.
 
@@ -1110,10 +1125,7 @@ def cookie_extraction_browsers(config: dict[str, Any]) -> list[str]:
     unrequested Keychain prompt. On an official-only host (``x_policy``) the
     list is empty regardless of ``FROM_BROWSER`` unless ``bird`` is pinned.
     """
-    if not x_policy(config).cookie_discovery:
-        return []
-    consent = config.get("BROWSER_CONSENT")
-    if consent is not None and str(consent).strip().lower() not in {"1", "true", "yes", "on"}:
+    if not x_policy(config).cookie_discovery or cookie_access_denied(config):
         return []
     silent_browsers = list(COOKIE_BROWSER_NAMES[:2])
     chromium_browsers = list(COOKIE_BROWSER_NAMES[2:])
@@ -1176,9 +1188,10 @@ def extract_browser_credentials(config: dict[str, Any]) -> dict[str, str]:
         # so values are never combined across browsers: a complete set from
         # one browser wins, else the first browser's partial set is kept.
         chosen: dict[str, str] | None = None
+        chosen_index: int | None = None
         fallback: dict[str, str] | None = None
         denied_browsers: list[str] = []
-        for browser in browsers:
+        for index, browser in enumerate(browsers):
             try:
                 cookies = cookie_extract.extract_cookies(browser, spec["domain"], spec["cookies"])
             except PermissionError:
@@ -1198,6 +1211,7 @@ def extract_browser_credentials(config: dict[str, Any]) -> dict[str, str]:
                 continue
             if cookie_extract.has_complete_pair(cookies, spec["cookies"]):
                 chosen = cookies
+                chosen_index = index
                 break
             if fallback is None:
                 fallback = cookies
@@ -1210,10 +1224,144 @@ def extract_browser_credentials(config: dict[str, Any]) -> dict[str, str]:
                 "[last30days] X browser cookie access permission denied in "
                 f"{', '.join(denied_browsers)}. {X_COOKIE_ACCESS_FIX}\n"
             )
+        if (
+            _service == "x"
+            and chosen_index is not None
+            and len(missing_cookies) == len(spec["cookies"])
+        ):
+            # Remember where the X session came from and which browsers are
+            # left, so bird can move to the next browser's session if X
+            # rejects this one (an expired session in an earlier browser
+            # would otherwise shadow a live one in a later browser).
+            config[X_SESSION_STATE_KEY] = {
+                "browser": browsers[chosen_index],
+                "remaining": list(browsers[chosen_index + 1:]),
+                "rejected": set(),
+                "auth_token": chosen.get("auth_token"),
+                "ct0": chosen.get("ct0"),
+            }
         for cookie_name, env_key in spec["mapping"].items():
             if chosen.get(cookie_name) and not config.get(env_key):
                 extracted[env_key] = chosen[cookie_name]
     return extracted
+
+
+# In-memory X browser-session failover state (never persisted). One mutable
+# dict per run: ``pipeline.run`` and its phases work on shallow config copies,
+# so keeping the live session here (not in AUTH_TOKEN/CT0) lets every copy see
+# a switch made by any other.
+X_SESSION_STATE_KEY = "_X_SESSION_STATE"
+
+
+def x_session_state(config: dict[str, Any]) -> dict[str, Any] | None:
+    """The run's browser-session failover state, or None when not browser-sourced."""
+    state = config.get(X_SESSION_STATE_KEY)
+    if not isinstance(state, dict) or config.get("_AUTH_TOKEN_SOURCE") != "browser":
+        return None
+    return state
+
+
+def next_x_browser_pair(
+    config: dict[str, Any],
+    deadline: float | None = None,
+    cancel: Any = None,
+) -> tuple[str, str, str] | None:
+    """Extract the next browser's complete X session after a rejection.
+
+    Marks the current session rejected, then walks the browsers left after
+    the one that supplied it, in ``extract_browser_credentials`` order, and
+    returns ``(auth_token, ct0, browser)`` for the first complete pair whose
+    session has not been rejected this run. Stops early when ``deadline``
+    (``time.monotonic()``) is under two seconds away or ``cancel`` is set,
+    leaving unread browsers for a later search. Lazy on purpose: a later
+    Chromium browser may cost a Keychain prompt, so it is read only after an
+    earlier browser's session failed.
+    """
+    state = x_session_state(config)
+    if state is None:
+        return None
+    if state.get("auth_token"):
+        state["rejected"].add(state["auth_token"])
+    remaining = state["remaining"]
+    if not remaining:
+        return None
+    try:
+        from . import cookie_extract
+    except ImportError:
+        return None
+    import time as _time
+    spec = COOKIE_DOMAINS["x"]
+    while remaining:
+        if cancel is not None and cancel.is_set():
+            return None
+        if deadline is not None and deadline - _time.monotonic() < 2:
+            return None
+        browser = remaining.pop(0)
+        budget = None if deadline is None else deadline - _time.monotonic() - 1
+        cookies = _bounded_cookie_read(cookie_extract, browser, spec, budget)
+        if cookies is _READ_TIMED_OUT:
+            # A Keychain lookup is still waiting; leave the rest for later
+            # rather than overrunning this search's budget.
+            return None
+        if not cookie_extract.has_complete_pair(cookies, spec["cookies"]):
+            continue
+        if cookies["auth_token"] in state["rejected"]:
+            # A session already rejected this run (e.g. a shared profile).
+            continue
+        state.update(browser=browser, auth_token=cookies["auth_token"], ct0=cookies["ct0"])
+        _apply_x_pair(config, cookies["auth_token"], cookies["ct0"], "browser")
+        return cookies["auth_token"], cookies["ct0"], browser
+    return None
+
+
+_READ_TIMED_OUT = object()
+
+
+def _bounded_cookie_read(cookie_extract: Any, browser: str, spec: dict[str, Any], budget: float | None) -> Any:
+    """Read one browser's X cookies, waiting at most ``budget`` seconds.
+
+    A Chromium read can block on a Keychain lookup (up to its own 10s
+    timeout). With a budget the read runs on a daemon thread, and an unfinished
+    read returns ``_READ_TIMED_OUT`` so the caller is never held past its
+    deadline; the abandoned read finishes or times out on its own.
+    """
+    def read() -> Any:
+        try:
+            return cookie_extract.extract_cookies(browser, spec["domain"], spec["cookies"])
+        except Exception:
+            return None
+
+    if budget is None:
+        return read()
+    if budget <= 0:
+        return _READ_TIMED_OUT
+    import threading
+    result: list[Any] = []
+    worker = threading.Thread(target=lambda: result.append(read()), daemon=True)
+    worker.start()
+    worker.join(budget)
+    if worker.is_alive():
+        return _READ_TIMED_OUT
+    return result[0] if result else None
+
+
+def _inject_bird_credentials(config: dict[str, Any]) -> None:
+    """Hand the X session (and its browser failover) to the bird client.
+
+    For a browser-sourced session the shared run state wins over this
+    config's AUTH_TOKEN/CT0, so a config copy made before a failover never
+    re-injects the session X already rejected.
+    """
+    from . import bird_x
+    state = x_session_state(config)
+    if state is not None and state.get("auth_token") and state.get("ct0"):
+        bird_x.set_credentials(state["auth_token"], state["ct0"])
+        bird_x.set_session_failover(
+            state.get("browser"),
+            lambda deadline=None, cancel=None: next_x_browser_pair(config, deadline, cancel),
+        )
+        return
+    bird_x.set_credentials(config.get('AUTH_TOKEN'), config.get('CT0'))
 
 
 # Auth-origin label per X backend for ``get_x_source_with_method`` (bird's
@@ -1350,6 +1498,39 @@ def engine_plan_allowed(environ: Any = None) -> bool:
     """True when ``LAST30DAYS_ALLOW_ENGINE_PLAN`` opts back into engine planning."""
     source = os.environ if environ is None else environ
     return _truthy(source.get(ALLOW_ENGINE_PLAN_VAR))
+
+
+# A caller whose reader never sees the skill's instruction files (the MCP
+# `research` tool) asks for output with no Jobs Digest section.
+NO_JOBS_DIGEST_VAR = 'LAST30DAYS_NO_JOBS_DIGEST'
+
+
+def jobs_digest_disabled(environ: Any = None) -> bool:
+    """True when ``LAST30DAYS_NO_JOBS_DIGEST`` asks for a run with no jobs digest."""
+    source = os.environ if environ is None else environ
+    return _truthy(source.get(NO_JOBS_DIGEST_VAR))
+
+
+# The same kind of caller asks for a run that does not search a company's
+# patent filings at all: the fetch is skipped, not just its section.
+NO_PATENT_DIGEST_VAR = 'LAST30DAYS_NO_PATENT_DIGEST'
+
+
+def patent_digest_disabled(environ: Any = None) -> bool:
+    """True when ``LAST30DAYS_NO_PATENT_DIGEST`` asks for a run with no patent digest."""
+    source = os.environ if environ is None else environ
+    return _truthy(source.get(NO_PATENT_DIGEST_VAR))
+
+
+# The same kind of caller asks for compact stdout that ends at the canonical
+# boundary, with no report-format checklist after it.
+NO_REPORT_CHECKLIST_VAR = 'LAST30DAYS_NO_REPORT_CHECKLIST'
+
+
+def report_checklist_disabled(environ: Any = None) -> bool:
+    """True when ``LAST30DAYS_NO_REPORT_CHECKLIST`` asks for no checklist."""
+    source = os.environ if environ is None else environ
+    return _truthy(source.get(NO_REPORT_CHECKLIST_VAR))
 
 # Public routing definitions for the doctor/backend-descriptor layer
 # (lib/backends.py). These are aliases for knowledge this module already
@@ -1545,8 +1726,7 @@ def x_backend_chain(config: dict[str, Any], local_only: bool = False) -> list[st
         ]
 
     if 'bird' in chain:
-        from . import bird_x
-        bird_x.set_credentials(config.get('AUTH_TOKEN'), config.get('CT0'))
+        _inject_bird_credentials(config)
     return chain
 
 
@@ -1785,6 +1965,11 @@ def _parse_exclude_sources(config: dict[str, Any]) -> set[str]:
     return {s.strip().lower() for s in raw.split(',') if s.strip()}
 
 
+def exclude_sources(config: dict[str, Any]) -> set[str]:
+    """Public view of the parsed EXCLUDE_SOURCES set."""
+    return _parse_exclude_sources(config)
+
+
 def include_sources(config: dict[str, Any]) -> set[str]:
     """Public view of the parsed INCLUDE_SOURCES set.
 
@@ -1934,7 +2119,7 @@ def get_x_source_status(config: dict[str, Any], probe: bool = False) -> dict[str
         considered.add(pin)
 
     if 'bird' in considered and config.get('AUTH_TOKEN') and config.get('CT0'):
-        bird_x.set_credentials(config.get('AUTH_TOKEN'), config.get('CT0'))
+        _inject_bird_credentials(config)
     bird_status = dict(bird_x.get_bird_status())
     if 'bird' not in considered:
         # Never report the scraper as usable where the policy forbids it.

@@ -457,16 +457,12 @@ class OutputEnvelopeTests(unittest.TestCase):
         self.assertIn("9cmt", text)
         self.assertNotIn("- Linkedin:", text)
 
-    def test_canonical_boundary_scopes_pass_through_to_footer(self):
+    def test_canonical_boundary_ends_report_without_response_instructions(self):
         text = render.render_compact(sample_report())
-        # Boundary text scopes verbatim to the fenced footer block,
-        # not everything above.
-        self.assertIn("Pass through ONLY the fenced `text` footer block above", text)
-        # Self-check string is present so the model has a concrete failure signal.
+        self.assertTrue(text.rstrip().endswith("# END OF last30days CANONICAL OUTPUT"))
+        self.assertIn("```text", text)
         self.assertIn("### 1.", text)
-        self.assertIn("evidence-dump", text)
-        # The prior ambiguous phrasing is gone.
-        self.assertNotIn("Pass through the lines ABOVE this boundary verbatim", text)
+        self.assertNotIn("Pass through ONLY", text)
 
     def test_envelopes_appear_in_md_emit_mode(self):
         # --emit md and --emit compact both route to render_compact, so the
@@ -493,63 +489,6 @@ class OutputEnvelopeTests(unittest.TestCase):
         self.assertEqual(
             text.count("\n---\n```\n\n---\n# END OF last30days CANONICAL OUTPUT"),
             1,
-        )
-
-
-class SynthesisDirectiveSurvivesTruncationTests(unittest.TestCase):
-    """Issue #726: a host that truncates the engine's stdout (`| head -N`,
-    timeout-backgrounding, scrollback caps) used to lose the synthesis
-    instructions entirely, because the only strong directive lived at the
-    `# END OF last30days CANONICAL OUTPUT` boundary AFTER the whole evidence
-    block. Left holding only raw `### N.` clusters with no directive, the host
-    dumps them — the LAW 6 failure mode. A concise synthesis contract must
-    therefore ALSO appear at the TOP of the evidence, in the region that
-    survives head-truncation.
-    """
-
-    def _head_before_clusters(self, text: str) -> str:
-        # Everything a `engine | head -N` capture keeps when N lands inside the
-        # evidence block: the badge, metadata, and the directive must live here.
-        return text[: text.index("## Ranked Evidence Clusters")]
-
-    def test_synthesis_contract_present_before_evidence_block(self):
-        head = self._head_before_clusters(render.render_compact(sample_report()))
-        self.assertIn("SYNTHESIS CONTRACT", head)
-
-    def test_early_directive_restates_what_i_learned_and_dump_self_check(self):
-        head = self._head_before_clusters(render.render_compact(sample_report()))
-        # LAW 2 target shape...
-        self.assertIn("What I learned:", head)
-        # ...and the concrete "do not emit the cluster headings" self-check, so
-        # the directive is actionable without the tail boundary.
-        self.assertIn("### N.", head)
-        self.assertIn("fenced `text` footer block", head)
-        self.assertNotIn("PASS-THROUGH FOOTER", head)
-
-    def test_early_directive_sits_inside_evidence_envelope(self):
-        # It is a model instruction, not user output, so it belongs in the
-        # read-don't-emit zone (after the open comment, before the close).
-        text = render.render_compact(sample_report())
-        open_idx = text.index("<!-- EVIDENCE FOR SYNTHESIS:")
-        close_idx = text.index("<!-- END EVIDENCE FOR SYNTHESIS -->")
-        marker = text.index("SYNTHESIS CONTRACT")
-        self.assertLess(open_idx, marker)
-        self.assertLess(marker, close_idx)
-
-    def test_comparison_render_also_carries_early_directive(self):
-        report = sample_report()
-        text = render.render_comparison_multi([("Topic A", report), ("Topic B", report)])
-        self.assertIn("SYNTHESIS CONTRACT", text)
-        # Survive head-truncation: the directive must precede the FIRST entity
-        # evidence cluster heading (H3 in the comparison path), not merely the
-        # envelope close tag — that is the real point a `| head -N` capture cuts.
-        self.assertLess(
-            text.index("SYNTHESIS CONTRACT"),
-            text.index("### Ranked Evidence Clusters"),
-        )
-        self.assertLess(
-            text.index("SYNTHESIS CONTRACT"),
-            text.index("<!-- END EVIDENCE FOR SYNTHESIS -->"),
         )
 
 
@@ -654,9 +593,9 @@ class RenderTopCommentsTests(unittest.TestCase):
             items_by_source={}, errors_by_source={})
 
     def test_top_comments_rank_based_diversity(self):
-        """U3: a viral platform can't sweep the list -- top-3-of-each beats
-        4th-of-any. 4 YouTube videos (3 high-vote comments each) + 1 TikTok video
-        (2 low-vote comments) must still surface BOTH TikTok comments."""
+        """A viral platform can't sweep the list: every item's top comment
+        comes before any item's #2, whatever the like counts. 4 YouTube videos
+        (3 high-vote comments each) + 1 TikTok video (2 low-vote comments)."""
         yt_cands = []
         for v in range(4):
             comments = [
@@ -669,13 +608,18 @@ class RenderTopCommentsTests(unittest.TestCase):
             {"score": 40, "excerpt": "tiktok killer comment two text", "author": "ttB"},
         ])
         report = self._diversity_report(yt_cands + [tt_cand])
-        lines = render._render_top_comments(report, limit=8)
+        lines = render._render_top_comments(report, limit=10)
         blob = "\n".join(lines)
         # Both low-vote TikTok comments surface despite 12 higher-vote YouTube ones.
         self.assertIn("tiktok killer comment one text", blob)
         self.assertIn("tiktok killer comment two text", blob)
-        # TikTok's #1 appears before YouTube's 3rd-ranked comment (round-robin).
-        self.assertLess(blob.index("tiktok killer comment one"), blob.index("comment 2 text"))
+        # TikTok's top comment comes before any video's #2, and no #3 is listed.
+        self.assertLess(blob.index("tiktok killer comment one"), blob.index("comment 1 text"))
+        self.assertNotIn("comment 2 text", blob)
+        # Under a tighter limit the top comments are kept ahead of the #2s.
+        tight = "\n".join(render._render_top_comments(report, limit=6))
+        self.assertIn("tiktok killer comment one text", tight)
+        self.assertNotIn("tiktok killer comment two text", tight)
 
     def test_reddit_5_comments_renders_top_3(self):
         """Reddit candidate with 5 comments (scores 500, 200, 50, 8, 3) renders 3."""
@@ -730,19 +674,21 @@ class RenderTopCommentsTests(unittest.TestCase):
         comments = [
             {"score": 120, "excerpt": "legit fire tutorial", "author": "alice"},
             {"score": 60, "excerpt": "saved me hours", "author": "bob"},
-            {"score": 10, "excerpt": "below threshold", "author": "carol"},
+            {"score": 20, "excerpt": "below threshold", "author": "carol"},
         ]
         report = self._make_report_with_comments(source="youtube", top_comments=comments)
         text = render.render_compact(report)
         # YouTube authors render with @ prefix; "likes" label.
         self.assertIn("@alice (120 likes): legit fire tutorial", text)
         self.assertIn("@bob (60 likes): saved me hours", text)
-        # The per-candidate CARD still applies the 50-like threshold: carol (10)
+        # The per-candidate CARD still applies the 50-like threshold: carol (20)
         # does not appear on the card (colon-format line).
-        self.assertNotIn("@carol (10 likes):", text)
-        # But the cross-platform Top Community Comments list surfaces her (U3:
-        # rank-based, no absolute floor -- a low-vote comment can be gold).
-        self.assertIn('"below threshold" — @carol (10 likes)', text)
+        self.assertNotIn("@carol (20 likes):", text)
+        # The quote pool takes the video's top comment and its #2 with no
+        # 50-like floor, and nothing below them: carol is the video's #3.
+        self.assertIn('"legit fire tutorial" 🔴 @alice on YouTube · 120 likes', text)
+        self.assertIn('"saved me hours" 🔴 @bob on YouTube · 60 likes', text)
+        self.assertNotIn("@carol", text)
 
     def test_reddit_comment_without_author_falls_back_to_legacy_label(self):
         """When author is missing or [deleted], render falls back to 'Comment (...)'."""
@@ -787,12 +733,14 @@ class RenderTopCommentsTests(unittest.TestCase):
         self.assertIn("@b (600 likes): so real", text)
         # Card still applies the 500 threshold: c (400) not on the card.
         self.assertNotIn("@c (400 likes):", text)
-        # Community list surfaces c (it's the item's #3, within the 3-per-item cap;
-        # U3 drops the absolute floor there).
-        self.assertIn('"below tt threshold" — @c (400 likes)', text)
-        # d (50) is the item's 4th comment -> dropped by the 3-per-item cap, so it
-        # never appears anywhere.
+        # The quote pool holds the video's top two quotable comments: "so
+        # real" is too short to quote, so c takes the #2 position, and d, the
+        # next one down, stays out.
+        self.assertIn('"this aged well" 🎵 @a on TikTok · 2,000 likes', text)
+        self.assertIn('"below tt threshold" 🎵 @c on TikTok · 400 likes', text)
+        self.assertNotIn("@b on TikTok", text)
         self.assertNotIn("@d (50 likes)", text)
+        self.assertNotIn("@d on TikTok", text)
 
 
 class RenderBestTakesCompactTests(unittest.TestCase):
@@ -942,7 +890,7 @@ class DegradedRunBannerTests(unittest.TestCase):
         self.assertIn("## DEGRADED RUN WARNING", text)
         self.assertIn("<!-- USER-VISIBLE BANNER:", text)
         self.assertIn("<!-- END USER-VISIBLE BANNER -->", text)
-        self.assertIn("YOU ARE", text)
+        self.assertIn("No host-authored query plan", text)
         # Runtime-agnostic enumeration: all host runtimes appear.
         for runtime_name in ("Claude Code", "Codex", "Hermes", "Gemini"):
             self.assertIn(runtime_name, text)
@@ -1409,7 +1357,7 @@ class TestRenderTopCommentsBlock(unittest.TestCase):
              self._cand("b", "reddit", 50, "second funny line here")],
             representative_ids=["a"])
         text = render.render_compact(report)
-        open_i = text.index("EVIDENCE FOR SYNTHESIS: read this")
+        open_i = text.index("EVIDENCE FOR SYNTHESIS: ranked source data.")
         end_i = text.index("END EVIDENCE FOR SYNTHESIS")
         blk_i = text.index("## Top Community Comments")
         self.assertTrue(open_i < blk_i < end_i, "block must sit inside the EVIDENCE envelope")

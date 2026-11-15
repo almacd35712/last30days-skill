@@ -1,6 +1,6 @@
 # /last30days
 
-[English](README.md) | Français | [Deutsch](README.de.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | Français | [Deutsch](README.de.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [العربية](README.ar.md)
 
 <p align="center">
   <img src="media/pr-assets/last30days-ad.gif" width="720" alt="last30days - an AI agent-led search engine that searches people, not editors" />
@@ -76,9 +76,10 @@ Si vous rencontrez un PDG, avez-vous lu tous ses tweets et toutes ses transcript
 | **Hacker News** | Le consensus des développeurs. 825 points, 899 commentaires. Là où les gens techniques débattent vraiment. |
 | **Polymarket** | Pas des opinions. Des cotes. Adossées à de l'argent réel. 96 % de probabilité sur des ventes d'album. 4 % sur une acquisition. |
 | **GitHub** | Pour les personnes : rythme des PR, meilleurs dépôts par étoiles, notes de version. Pour les sujets : issues et discussions. |
-| **Digg** | Des groupes d'articles issus des sections AI et Tech de Digg, avec des citations attribuables de X intégrées (sans authentification X). Activé automatiquement quand `digg-pp-cli` est présent dans le PATH. |
+| **Digg** | Des groupes d'articles issus de tous les sujets de Digg (IA, tech, monde et économie, sport, science, jeux vidéo, divertissement), classés par Digg Score, avec des citations attribuables de X intégrées (sans authentification X). Activé automatiquement quand `digg-pp-cli` est présent dans le PATH. Une version plus ancienne de `digg-pp-cli` fonctionne toujours, sur l'IA et la tech uniquement et sans scores. |
 | **arXiv** | Les articles scientifiques derrière le battage médiatique. La recherche publiée dans la fenêtre, gratuit, sans clé API. Activé automatiquement quand `arxiv-pp-cli` est présent dans le PATH (la configuration initiale l'installe). |
 | **Techmeme** | La couche éditoriale de l'actu tech, restreinte à votre fenêtre de 30 jours. Gratuit, sans clé API. Activé automatiquement quand `techmeme-pp-cli` est présent dans le PATH (la configuration initiale l'installe). |
+| **Yahoo Finance** | Le verdict du marché sur une entreprise. La variation du cours de l'action sur vos 30 jours, à côté du S&P 500 pour les sociétés cotées aux États-Unis. Gratuit, sans clé API. S'affiche quand votre sujet est une société cotée ou la personne qui la dirige et que `yahoo-finance-pp-cli` est présent dans le PATH (la configuration initiale l'installe). |
 | **LinkedIn** | Le signal professionnel. Posts et articles, les articles étant pondérés comme signal fort. |
 | **Meta Ads** | Ce qu'une marque paie pour dire. Les créations publicitaires Meta lancées ce mois-ci, avec le texte, les codes promo et les transcriptions. |
 | **StockTwits** | Le sentiment des traders. S'active automatiquement quand votre sujet est un ticker ou une crypto. |
@@ -94,6 +95,7 @@ Si vous rencontrez un PDG, avez-vous lu tous ses tweets et toutes ses transcript
 | **Amazon** | Notes, prix et avis clients sur les produits. Sur activation ; nécessite une CLI `brightdata` authentifiée et utilise vos crédits Bright Data. |
 | **DripStack** | Newsletters financières et analyses via une API publique, sans clé. Activation avec `--search dripstack` ou `INCLUDE_SOURCES=dripstack`. |
 | **Offres d'emploi / carrières** | Offres d'emploi publiques comme indices des priorités d'une entreprise. Sélection avec `--hiring-signals`, `--search jobs` ou le plan de recherche. |
+| **Brevets** | Les nouveaux dépôts de brevets américains d'une entreprise, comme indice de ce qu'elle construit avant de le lancer. Gratuit, sans clé d'API. Apparaît quand votre sujet est une entreprise. |
 | **Corpus local** | Vos fichiers Markdown et texte locaux, ainsi que les PDF si `pdftotext` est dans le PATH. Activation avec `--corpus` ou `LAST30DAYS_CORPUS_DIRS`. |
 | **Web** | La couverture éditoriale, les comparatifs de blogs. Un signal parmi d'autres, pas le seul. |
 
@@ -109,7 +111,9 @@ La synthèse classe selon ce avec quoi de vraies personnes ont vraiment interagi
 
 **Pour lire les signaux de recrutement.** `/last30days Listen Labs --hiring-signals` — les offres d'emploi et les pages carrières actuelles deviennent des preuves citées de changements de priorités : recrutements en sécurité entreprise, customer success, infrastructure ou expansion produit. Le rapport dit ce que le recrutement semble signaler, pas ce que la roadmap va livrer.
 
-**Pour repérer un sujet avant son pic.** Demandez `/last30days what's exploding in AI agents?` et la skill bascule en mode découverte : le moteur balaie les listings de catégories Reddit, la une et les meilleures histoires de Hacker News, les flux AI et Tech de Digg, et X si vous êtes authentifié ; votre agent évalue les candidats (noms, filtrage du bruit, intérêt réel) et rédige des angles pour un podcast ou un article X ; vous obtenez ensuite 5 à 10 sujets classés par vélocité. Chaque résultat comprend des chiffres multi-sources, une étiquette de momentum et une commande `/last30days "<topic>"` prête à lancer.
+**Pour voir ce qu'une entreprise dépose.** `/last30days Nvidia` inclut désormais comme preuve les nouveaux dépôts de brevets américains de l'entreprise dans votre fenêtre, de sorte qu'un produit ou une direction que l'entreprise n'a pas encore annoncé peut apparaître dans le rapport.
+
+**Pour repérer un sujet avant son pic.** Demandez `/last30days what's exploding in AI agents?` et la skill bascule en mode découverte : le moteur balaie les listings de catégories Reddit, la une et les meilleures histoires de Hacker News, les articles de Digg, et X si vous êtes authentifié ; votre agent évalue les candidats (noms, filtrage du bruit, intérêt réel) et rédige des angles pour un podcast ou un article X ; vous obtenez ensuite 5 à 10 sujets classés par vélocité. Chaque résultat comprend des chiffres multi-sources, une étiquette de momentum et une commande `/last30days "<topic>"` prête à lancer.
 
 **Quand quelque chose sort.** `/last30days Kanye West` — le Royaume-Uni a bloqué son visa, le Wireless Festival est annulé, les sponsors ont fui. Mais BULLY est entré n° 2 au Billboard. Fantano est revenu de son « Yay sabbatical » pour le chroniquer (653 000 vues). SoFi Homecoming a fait monter Lauryn Hill et Travis Scott sur scène pour 44 titres. Polymarket : « Kanye tweetera-t-il de nouveau ? » 86 % de oui. 23 fils Reddit, 17 vidéos YouTube, 86 000 upvotes.
 
@@ -266,8 +270,8 @@ Ces plateformes n'ont aucune relation entre elles. X ignore ce que pense Reddit.
 
 | Sources | Ce qu'il vous faut | Coût |
 |---------|---------------|------|
-| Reddit (avec les commentaires) + HN + Polymarket + GitHub + StockTwits | Rien | Gratuit |
-| arXiv + Techmeme | Des CLI gratuites, installées automatiquement à la configuration initiale | Gratuit |
+| Reddit (avec les commentaires) + HN + Polymarket + GitHub + StockTwits + dépôts de brevets d'entreprises | Rien | Gratuit |
+| arXiv + Techmeme + Yahoo Finance | Des CLI gratuites, installées automatiquement à la configuration initiale | Gratuit |
 | X / Twitter | Définissez `X_BEARER_TOKEN` pour l'API X officielle (posts récents, environ la dernière semaine, sauf si votre projet développeur X dispose de l'accès aux archives complètes ; en secours sur Grok Bot après les outils X intégrés du bot, en opt-in ailleurs avec `LAST30DAYS_X_BACKEND=xapi`), ou connectez-vous à x.com dans n'importe quel navigateur, ou définissez `XQUIK_API_KEY` / `XAI_API_KEY` | Les crédits de l'API X proviennent de votre projet développeur X ; les cookies de navigateur sont gratuits ; les autres clés dépendent du fournisseur |
 | YouTube | `brew install yt-dlp` | Gratuit |
 | Bluesky | Un mot de passe d'application depuis bsky.app | Gratuit |

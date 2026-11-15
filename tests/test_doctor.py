@@ -30,7 +30,7 @@ from pathlib import Path
 from unittest import mock
 
 import last30days as cli
-from lib import backends, doctor, env, grok_x, health, http, prescriptions, reddit_search, setup_wizard
+from lib import backends, digg, doctor, env, grok_x, health, http, prescriptions, reddit_search, setup_wizard
 
 BIRD_STATUS_OFF = {
     "installed": False,
@@ -104,6 +104,9 @@ class _Hermetic:
         self._patches = [
             mock.patch("lib.health.probe_dependency", _probe_dep(probe_map, default_status)),
             mock.patch("lib.env.is_ytdlp_available", return_value=ytdlp_ok),
+            # Never read the real digg-pp-cli's help text. Tests of an older
+            # Digg CLI override this.
+            mock.patch("lib.digg.cli_searches_all_topics", return_value=True),
             mock.patch("lib.bird_x.is_bird_installed", return_value=False),
             mock.patch("lib.bird_x.set_credentials", lambda *a, **k: None),
             mock.patch("lib.bird_x.get_bird_status", return_value=dict(BIRD_STATUS_OFF)),
@@ -1500,6 +1503,96 @@ class CliHealth(unittest.TestCase):
             self.assertIn(src, report["sources"], src)
             self.assertEqual("ok", report["sources"][src]["cli"]["status"], src)
 
+    def test_yahoo_finance_listed_with_cli_marker(self):
+        report = _build({}, probe_map={"yahoo-finance-pp-cli": health.OK})
+        rec = report["sources"]["yahoo_finance"]
+        self.assertEqual("ok", rec["status"])
+        self.assertEqual("yahoo-finance-pp-cli", rec["cli"]["name"])
+        self.assertEqual("ok", rec["cli"]["status"])
+        text = doctor.render_text(report)
+        self.assertIn("yahoo_finance [CLI: yahoo-finance-pp-cli ✓]", text)
+        self.assertIn("yahoo-finance-pp-cli — yahoo_finance", text)
+
+    def test_patents_listed_as_a_keyless_company_lane(self):
+        report = _build({})
+        rec = report["sources"]["patents"]
+        self.assertEqual("opt-in", rec["status"])
+        self.assertEqual(
+            "none (public USPTO search); activates for company topics", rec["requires"]
+        )
+        for expected in ("not companies", "no filings in the window", "sign-in"):
+            self.assertIn(expected, rec["note"])
+        self.assertIsNone(rec.get("cli"))
+        self.assertEqual(set(doctor.SOURCE_ORDER), set(report["sources"]))
+        self.assertLess(
+            doctor.SOURCE_ORDER.index("jobs"), doctor.SOURCE_ORDER.index("patents")
+        )
+
+    def test_yahoo_finance_quiet_on_a_non_company_topic_is_not_broken(self):
+        # The lane only runs for a topic that resolves to a listed company, so
+        # a fresh run that recorded nothing for it is the normal case.
+        tmp = tempfile.mkdtemp()
+        path = _write_last_report(
+            tmp, source_status={"reddit": {"state": "ok", "items_returned": 4}}
+        )
+        with _Hermetic(probe_map={"yahoo-finance-pp-cli": health.OK}), mock.patch(
+            "lib.doctor._last_report_path", return_value=path
+        ):
+            report = doctor.build_report({})
+        rec = report["sources"]["yahoo_finance"]
+        self.assertIsNone(rec["run_outcome"])
+        self.assertNotEqual(doctor.AUDIT_NOT_WORKING, rec["audit_state"])
+        self.assertIn("listed company", rec["note"])
+        line = next(
+            ln for ln in doctor.render_text(report).splitlines()
+            if "yahoo_finance [CLI" in ln
+        )
+        self.assertIn("no price line on other topics", line)
+        self.assertNotIn("✕", line)
+
+    def test_yahoo_finance_missing_prescribes_catalog_install(self):
+        def fake(name, timeout=health.PROBE_TIMEOUT):
+            prescription = (
+                health.pp_install_cmd("yahoo-finance")
+                if name == "yahoo-finance-pp-cli" else f"install {name}"
+            )
+            return health.DependencyProbe(
+                name=name, status=health.MISSING,
+                detail=f"{name} not found on PATH",
+                prescription=prescription, owner_pkg_manager="npx",
+            )
+
+        with _Hermetic(), mock.patch("lib.health.probe_dependency", fake):
+            report = doctor.build_report({})
+        rec = report["sources"]["yahoo_finance"]
+        # Never installed: an optional lane that is off, not a failure.
+        self.assertEqual("opt-in", rec["status"])
+        self.assertEqual(doctor.AUDIT_COULD_BE_ON, rec["audit_state"])
+        self.assertIn(
+            f"npx -y {setup_wizard.PRINTING_PRESS_NPM} install yahoo-finance --cli-only",
+            rec["fix"],
+        )
+        text = doctor.render_text(report)
+        self.assertIn("[CLI: yahoo-finance-pp-cli ✗ missing]", text)
+        self.assertIn("install yahoo-finance --cli-only", text)
+        blob = json.loads(doctor.render_json(report))
+        self.assertEqual("missing", blob["sources"]["yahoo_finance"]["cli"]["status"])
+
+    def test_yahoo_finance_off_path_is_not_working(self):
+        def fake(name, timeout=health.PROBE_TIMEOUT):
+            return health.DependencyProbe(
+                name=name, status=health.MISSING, detail="installed off PATH",
+                off_path=name == "yahoo-finance-pp-cli",
+                prescription="add $HOME/.local/bin to PATH",
+            )
+
+        with _Hermetic(), mock.patch("lib.health.probe_dependency", fake):
+            report = doctor.build_report({})
+        rec = report["sources"]["yahoo_finance"]
+        self.assertTrue(rec["cli"]["off_path"])
+        self.assertEqual(doctor.AUDIT_NOT_WORKING, rec["audit_state"])
+        self.assertIn("PATH", rec["fix"])
+
     def test_cli_marker_and_block_for_ytdlp(self):
         report = _build({}, probe_map={"yt-dlp": health.OK})
         self.assertEqual("ok", report["sources"]["youtube"]["cli"]["status"])
@@ -1533,6 +1626,54 @@ class CliHealth(unittest.TestCase):
         self.assertEqual(
             doctor.AUDIT_NOT_WORKING, report["sources"]["digg"]["audit_state"]
         )
+
+    def test_older_digg_cli_gets_the_upgrade_fix_and_stays_on(self):
+        with _Hermetic(probe_map={"digg-pp-cli": health.OK}), mock.patch(
+            "lib.digg.cli_searches_all_topics", return_value=False
+        ):
+            report = doctor.build_report({})
+        rec = report["sources"]["digg"]
+        # An older CLI still answers, so Digg is not reported as failing.
+        self.assertEqual("ok", rec["tier"])
+        self.assertNotEqual(doctor.AUDIT_NOT_WORKING, rec["audit_state"])
+        self.assertIn("AI and tech", rec["note"])
+        install = "npx -y @mvanhorn/printing-press-library"
+        self.assertIn(install, rec["fix"])
+        self.assertIn("install digg --cli-only", rec["fix"])
+        digg_line = next(
+            line for line in doctor.render_text(report).splitlines()
+            if "digg [CLI: digg-pp-cli" in line
+        )
+        self.assertIn("AI and tech", digg_line)
+        self.assertIn("install digg --cli-only", digg_line)
+
+    def test_current_digg_cli_is_healthy_with_no_fix(self):
+        with _Hermetic(probe_map={"digg-pp-cli": health.OK}), mock.patch(
+            "lib.digg.cli_searches_all_topics", return_value=True
+        ):
+            report = doctor.build_report({})
+        rec = report["sources"]["digg"]
+        self.assertEqual("ok", rec["status"])
+        self.assertEqual("", rec["fix"])
+        self.assertEqual("", rec["note"])
+
+    def test_digg_cli_whose_help_could_not_be_read_gets_no_upgrade_fix(self):
+        with _Hermetic(probe_map={"digg-pp-cli": health.OK}), mock.patch(
+            "lib.digg.cli_searches_all_topics", return_value=None
+        ):
+            report = doctor.build_report({})
+        rec = report["sources"]["digg"]
+        self.assertEqual("ok", rec["status"])
+        self.assertEqual("", rec["fix"])
+        self.assertEqual("", rec["note"])
+
+    def test_digg_cli_that_is_not_installed_is_not_asked_for_its_help_text(self):
+        with _Hermetic(), mock.patch(
+            "lib.digg.cli_searches_all_topics",
+            side_effect=AssertionError("asked a missing CLI for its help text"),
+        ):
+            report = doctor.build_report({})
+        self.assertEqual("opt-in", report["sources"]["digg"]["status"])
 
     def test_gh_absent_github_still_working(self):
         report = _build({})  # gh missing by default in _Hermetic

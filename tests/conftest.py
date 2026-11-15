@@ -98,12 +98,72 @@ def _isolated_config(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _unthrottled_reddit_keyless(monkeypatch):
+    """The real limiter is process-global, so tests inherited a drained bucket and slept.
+    Only burst changes (rate stays real for wait-allowance math); throttle tests install their own."""
+    from lib import http
+
+    monkeypatch.setattr(
+        http,
+        "REDDIT_KEYLESS_LIMITER",
+        http.RateLimiter(rate_per_sec=http.DEFAULT_REDDIT_KEYLESS_RATE, burst=10_000),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_arctic_network():
     """Default Arctic transport collaborators to no-ops outside adapter tests."""
     with mock.patch("lib.reddit_arctic.fetch_scores", return_value={}), \
          mock.patch("lib.reddit_arctic.fetch_listings", return_value=[]), \
          mock.patch("lib.reddit_arctic.fetch_post_comments", return_value=[]):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_reddit_kept_thread_comments():
+    """The post-ranking comment pass fetches reddit.com for every kept Reddit
+    thread, so any in-process run that keeps one would reach the network.
+    Default it to a no-op; its own tests override this fixture."""
+    with mock.patch(
+        "lib.reddit_keyless.enrich_source_items", side_effect=lambda items, **_kwargs: items,
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _no_company_lookup_network(monkeypatch):
+    """The company lookup needs no key and runs for every company-shaped topic,
+    so any in-process engine run would reach Wikidata. Default its HTTP seam to
+    "no match"; the resolver's own tests replace ``get`` on the same seam."""
+    from types import SimpleNamespace
+
+    from lib import company_resolve
+
+    monkeypatch.setattr(
+        company_resolve, "http", SimpleNamespace(get=lambda *_args, **_kwargs: {"search": []}),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_patent_search_network(monkeypatch):
+    """The patent lane needs no key either, so a company run would reach USPTO.
+    Default its HTTP seam to a session whose searches find nothing; the lane's
+    own tests replace the seam."""
+    from types import SimpleNamespace
+
+    from lib import http, patents
+
+    def post(url, *_args, **_kwargs):
+        if url.endswith("/session"):
+            return {"userCase": {"caseId": 1}}, {"x-access-token": "test-token"}
+        return {"numFound": 0, "patents": []}
+
+    monkeypatch.setattr(
+        patents, "http", SimpleNamespace(
+            post=post, get=post, HTTPError=http.HTTPError,
+            classify_failure=http.classify_failure,
+        ),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -156,13 +216,19 @@ def _reset_reddit_keyless_memo():
     from lib import http as _http
     from lib import reddit as _reddit
 
-    _http.reset_reddit_keyless_memo()
-    _reddit.reset_scrapecreators_memo()
-    _fetch_memo.reset()
+    from lib import reddit_arctic as _reddit_arctic
+    from lib import reddit_search as _reddit_search
+
+    def _reset():
+        _http.reset_reddit_keyless_memo()
+        _reddit.reset_scrapecreators_memo()
+        _reddit_arctic.reset_memo()
+        _reddit_search.reset_run_state()
+        _fetch_memo.reset()
+
+    _reset()
     yield
-    _http.reset_reddit_keyless_memo()
-    _reddit.reset_scrapecreators_memo()
-    _fetch_memo.reset()
+    _reset()
 
 
 @pytest.fixture(autouse=True)
