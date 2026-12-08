@@ -2470,10 +2470,6 @@ def test_discovery_cli_finalize_wrong_kind_or_version_exits_2(tmp_path, capsys):
     assert "99.0" in capsys.readouterr().err
 
 
-@pytest.mark.skipif(
-    hasattr(os, "geteuid") and os.geteuid() == 0,
-    reason="root ignores directory permission bits",
-)
 def test_discovery_cli_resume_unwritable_pending_write_is_contract_error(tmp_path, capsys):
     """F9: the leg-2 pending-report write gets the same fail-closed treatment
     as the bundle write - a read-only state dir is HandoffContractError
@@ -2494,12 +2490,16 @@ def test_discovery_cli_resume_unwritable_pending_write_is_contract_error(tmp_pat
     def fake_run(*, topic, **_kwargs):
         return _rich_enrichment_report(topic)
 
-    tmp_path.chmod(0o500)
-    try:
-        with mock.patch.object(pipeline, "run", side_effect=fake_run):
-            assert cli._run_discover_protocol_leg(args, {}) == 2
-    finally:
-        tmp_path.chmod(0o700)
+    original_write = Path.write_text
+
+    def denied_pending(path, *values, **kwargs):
+        if path.name == discovery_handoff.PENDING_REPORT_FILENAME:
+            raise PermissionError("fixture directory denies writes")
+        return original_write(path, *values, **kwargs)
+
+    with mock.patch.object(pipeline, "run", side_effect=fake_run), \
+         mock.patch.object(Path, "write_text", denied_pending):
+        assert cli._run_discover_protocol_leg(args, {}) == 2
     err = capsys.readouterr().err
     assert "Could not write pending discovery report" in err
     assert str(

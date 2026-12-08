@@ -25,7 +25,7 @@ def get_shell_cmd(cmd_str: str) -> list[str]:
         elif cmd_str == "echo err >&2":
             return [sys.executable, "-c", "import sys;print('err', file=sys.stderr)"]
         elif cmd_str in ("sleep 10", "sleep 10 & wait"):
-            return ["powershell", "-Command", "Start-Sleep 10"]
+            return [sys.executable, "-c", "import time; time.sleep(10)"]
         elif cmd_str == "echo $LAST30DAYS_TEST_VAR":
             return ["cmd", "/c", "echo %LAST30DAYS_TEST_VAR%"]
         elif cmd_str == "true":

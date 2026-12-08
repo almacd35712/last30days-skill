@@ -509,7 +509,7 @@ def test_detached_fixture_does_not_authorize_a_port(tmp_path):
             server.bind(('127.0.0.1', 0))
             address = server.getsockname()
             descriptor = server.detach()
-            os.close(descriptor)
+            socket.close(descriptor)
             try:
                 socket.create_connection(address)
             except OSError:

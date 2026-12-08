@@ -20,16 +20,22 @@ class RuntimePreflightContractTests(unittest.TestCase):
         self.skill_md = reference_text("runtime")
 
     def test_windows_localappdata_python_install_dir_is_scanned_first(self) -> None:
-        scan_command = 'find "$windows_python_root" -maxdepth 2 -type f -iname python.exe'
+        scan_command = (
+            'find "$windows_python_root" -maxdepth 2 -type f -iname python.exe'
+        )
 
-        self.assertIn('windows_path_to_unix "$LOCALAPPDATA")/Programs/Python', self.skill_md)
+        self.assertIn(
+            'windows_path_to_unix "$LOCALAPPDATA")/Programs/Python', self.skill_md
+        )
         self.assertIn('windows_path_to_unix "$ProgramFiles"', self.skill_md)
         self.assertIn("printenv 'ProgramFiles(x86)'", self.skill_md)
         self.assertIn("cygpath -u", self.skill_md)
         self.assertIn(scan_command, self.skill_md)
         self.assertNotIn("/c/Users/", self.skill_md)
         self.assertNotIn("Python314/python.exe", self.skill_md)
-        self.assertLess(self.skill_md.index(scan_command), self.skill_md.index("python3.14"))
+        self.assertLess(
+            self.skill_md.index(scan_command), self.skill_md.index("python3.14")
+        )
 
     def test_candidate_selection_accepts_any_python_3_12_or_newer(self) -> None:
         self.assertIn("try_last30days_python()", self.skill_md)
@@ -37,20 +43,30 @@ class RuntimePreflightContractTests(unittest.TestCase):
 
     def test_preflight_allows_explicit_interpreter_override(self) -> None:
         self.assertIn('if [ -z "${LAST30DAYS_PYTHON:-}" ]; then', self.skill_md)
-        self.assertIn('ERROR: LAST30DAYS_PYTHON must point to Python 3.12+.', self.skill_md)
+        self.assertIn(
+            "ERROR: LAST30DAYS_PYTHON must point to Python 3.12+.", self.skill_md
+        )
 
     def test_code_has_no_bare_positional_parameters(self) -> None:
         # Claude Code replaces $<digit> in a skill body with words from the
         # invocation arguments before the model reads it (anthropics/claude-code#94709),
         # so shell/awk code in SKILL.md spells positional parameters as ${1} / $(2).
         text = "\n".join(contract_documents().values())
-        fenced = re.findall(r"```.*?```", text, re.S)
-        inline = re.findall(r"`[^`\n]+`", re.sub(r"```.*?```", "", text, flags=re.S))
-        hits = [m.group(0) for block in fenced + inline for m in re.finditer(r"\$\d+(?![A-Za-z0-9_])", block)]
+        fenced = re.findall(r"```.*?```", text, re.DOTALL)
+        inline = re.findall(
+            r"`[^`\n]+`", re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+        )
+        hits = [
+            m.group(0)
+            for block in fenced + inline
+            for m in re.finditer(r"\$\d+(?![A-Za-z0-9_])", block)
+        ]
         self.assertEqual(hits, [])
 
 
-@unittest.skipUnless(shutil.which("bash") and shutil.which("awk"), "requires bash and awk")
+@unittest.skipUnless(
+    shutil.which("bash") and shutil.which("awk"), "requires bash and awk"
+)
 class RuntimePreflightExecutionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.skill_md = reference_text("runtime")
@@ -59,10 +75,17 @@ class RuntimePreflightExecutionTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("printenv", "find", "sort", "awk"):
-            (self.bin / name).symlink_to(shutil.which(name))
-        self.skill_dir = self.root / "installed skill"
-        self.skill_dir.symlink_to(SKILL_MD.parent, target_is_directory=True)
+        try:
+            for name in ("printenv", "find", "sort", "awk"):
+                (self.bin / name).symlink_to(shutil.which(name))
+            self.skill_dir = self.root / "installed skill"
+            self.skill_dir.symlink_to(SKILL_MD.parent, target_is_directory=True)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                self.skipTest(
+                    "Windows symlink privilege is unavailable for this fixture"
+                )
+            raise
         self.save_dir = self.root / "saved research"
         self.env = {
             "PATH": str(self.bin),
@@ -75,9 +98,9 @@ class RuntimePreflightExecutionTests(unittest.TestCase):
         arguments = shlex.split('runtime "Python releases" today')
         return re.sub(
             r"\$(\d+)(?!\w)",
-            lambda match: arguments[int(match[1])]
-            if int(match[1]) < len(arguments)
-            else match[0],
+            lambda match: (
+                arguments[int(match[1])] if int(match[1]) < len(arguments) else match[0]
+            ),
             source,
         )
 
@@ -87,7 +110,7 @@ class RuntimePreflightExecutionTests(unittest.TestCase):
         candidate.write_text(
             "#!/bin/sh\n"
             'if [ "$1" = "-c" ]; then\n'
-            f"  exec {shlex.quote(sys.executable)} -c {shlex.quote(version_probe)} \"$2\"\n"
+            f'  exec {shlex.quote(sys.executable)} -c {shlex.quote(version_probe)} "$2"\n'
             "fi\n"
             f'exec {shlex.quote(sys.executable)} "$@"\n',
             encoding="utf-8",
@@ -95,23 +118,43 @@ class RuntimePreflightExecutionTests(unittest.TestCase):
         candidate.chmod(0o755)
         return candidate
 
-    def _run(self, source: str, *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self, source: str, *, cwd: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [shutil.which("bash"), "--noprofile", "--norc", "-c", self._substitute_arguments(source)],
+            [
+                shutil.which("bash"),
+                "--noprofile",
+                "--norc",
+                "-c",
+                self._substitute_arguments(source),
+            ],
             env=self.env,
             cwd=cwd or self.root,
             capture_output=True,
             text=True,
             timeout=15,
+            check=False,
         )
 
     def _run_preflight(self) -> subprocess.CompletedProcess[str]:
-        snippet = re.search(r"```bash\n(try_last30days_python\(\).*?)\n```", self.skill_md, re.S)
+        snippet = re.search(
+            r"```bash\n(try_last30days_python\(\).*?)\n```", self.skill_md, re.DOTALL
+        )
         self.assertIsNotNone(snippet)
-        resolution = re.search(r"## Save-directory resolution.*?```bash\n(.*?)\n```", self.skill_md, re.S)
+        resolution = re.search(
+            r"## Save-directory resolution.*?```bash\n(.*?)\n```",
+            self.skill_md,
+            re.DOTALL,
+        )
         self.assertIsNotNone(resolution)
         self.assertLess(snippet.start(), resolution.start())
-        return self._run(snippet[1] + "\n" + resolution[1] + '\nprintf "Selected: <%s>\\n" "$LAST30DAYS_PYTHON"')
+        return self._run(
+            snippet[1]
+            + "\n"
+            + resolution[1]
+            + '\nprintf "Selected: <%s>\\n" "$LAST30DAYS_PYTHON"'
+        )
 
     def test_missing_python_stops_before_engine(self) -> None:
         result = self._run_preflight()
@@ -155,17 +198,25 @@ class RuntimePreflightExecutionTests(unittest.TestCase):
         preflight = self._run_preflight()
         self.assertEqual(preflight.returncode, 0, preflight.stderr)
         assignment = next(
-            (line for line in preflight.stdout.splitlines() if line.startswith("LAST30DAYS_PYTHON=")),
+            (
+                line
+                for line in preflight.stdout.splitlines()
+                if line.startswith("LAST30DAYS_PYTHON=")
+            ),
             None,
         )
-        self.assertIsNotNone(assignment, "preflight must print a reusable shell assignment")
+        self.assertIsNotNone(
+            assignment, "preflight must print a reusable shell assignment"
+        )
         # Preflight anchors relative paths with `cd -P`, so expect the physical directory (macOS /var -> /private/var).
         physical = candidate.parent.resolve() / candidate.name
         self.assertEqual(assignment, f"LAST30DAYS_PYTHON={shlex.quote(str(physical))}")
 
         installed = self.root / "welcome skill"
         (installed / "scripts").mkdir(parents=True)
-        (installed / "scripts" / "last30days.py").write_text('print("welcome")\n', encoding="utf-8")
+        (installed / "scripts" / "last30days.py").write_text(
+            'print("welcome")\n', encoding="utf-8"
+        )
         self.env.pop("LAST30DAYS_PYTHON")
         self.env["SKILL_DIR"] = str(installed)
         welcome = re.search(
@@ -187,7 +238,10 @@ class RuntimePreflightExecutionTests(unittest.TestCase):
                 self.env["LAST30DAYS_PYTHON"] = str(candidate)
                 result = self._run_preflight()
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("ERROR: LAST30DAYS_PYTHON must point to Python 3.12+.", result.stderr)
+                self.assertIn(
+                    "ERROR: LAST30DAYS_PYTHON must point to Python 3.12+.",
+                    result.stderr,
+                )
                 self.assertNotIn("Resolved save directory:", result.stderr)
 
     def test_windows_install_directory_with_spaces_precedes_path(self) -> None:

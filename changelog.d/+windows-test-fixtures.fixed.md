@@ -1,0 +1,1 @@
+Make deadline, process-cleanup, accounting and shell-command regression checks portable on Windows without changing runtime behavior. Keep POSIX mode-bit assertions and symlink-dependent fixtures explicit platform coverage limits.

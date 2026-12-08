@@ -378,7 +378,7 @@ def test_owned_get_spawn_errors_cancel_each_paid_retry(paid_owned_get, monkeypat
 
 @pytest.mark.parametrize("error_number", [errno.EAGAIN, errno.EMFILE])
 @pytest.mark.parametrize("stage", ["registration", "communication"])
-def test_owned_get_post_launch_errors_keep_unknown_paid_retries(paid_owned_get, children, monkeypatch, error_number, stage):
+def test_owned_get_failure_accounting_tracks_whether_worker_could_run(paid_owned_get, children, monkeypatch, error_number, stage):
     url, journal = paid_owned_get
     pending_before_spawn = []
     start = subproc.subprocess.Popen
@@ -394,17 +394,25 @@ def test_owned_get_post_launch_errors_keep_unknown_paid_retries(paid_owned_get, 
         return process
 
     monkeypatch.setattr(subproc.subprocess, "Popen", fail_after_start)
-    if stage == "registration":
+    suspended_failure = stage == "registration" and subproc._WINDOWS
+    if suspended_failure:
+        from lib import windows_job
+        # Windows registers a suspended child; failure cannot reach the provider.
+        monkeypatch.setattr(windows_job.WindowsJob, "assign", fail)
+    elif stage == "registration":
         monkeypatch.setattr(subproc, "register_child_pid", fail)
     with http.capture_failures() as failures:
         with pytest.raises(http.HTTPError) as caught:
             http.get(url, retries=3, deadline_monotonic=time.monotonic() + 30, owned_get=True)
 
     assert len(children) == 3
-    assert pending_before_spawn == [1, 2, 3]
-    assert _pending_charges(journal) == 3
+    assert all(child.poll() is not None for child in children)
+    assert all(child.pid not in subproc._child_pids for child in children)
+    assert pending_before_spawn == ([1, 1, 1] if suspended_failure else [1, 2, 3])
+    assert _pending_charges(journal) == (0 if suspended_failure else 3)
     assert usage.read_journal(journal) == {
-        "token_cost": 0.0, "cost_unknown": 1, "prompt_tokens": 0, "completion_tokens": 0,
+        "token_cost": 0.0, "cost_unknown": 0 if suspended_failure else 1,
+        "prompt_tokens": 0, "completion_tokens": 0,
     }
     assert caught.value.outcome_state == health.UNREACHABLE
     assert "GET parent failed after launch" in str(caught.value)
@@ -525,8 +533,9 @@ def test_file_capture_without_process_groups_avoids_descendant_pipe_wait(tmp_pat
         if descendant_pid.exists():
             try:
                 os.kill(int(descendant_pid.read_text()), signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+            except OSError as exc:
+                if not isinstance(exc, ProcessLookupError) and getattr(exc, "winerror", None) != 87:
+                    raise
 
 
 def test_doctor_retry_spends_one_operation_budget(monkeypatch):

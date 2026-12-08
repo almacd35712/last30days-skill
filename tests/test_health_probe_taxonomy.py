@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
+from types import SimpleNamespace
 import subprocess
 from pathlib import Path
 from unittest import mock
@@ -128,7 +130,7 @@ class TestBroken:
 
     def test_real_stale_shim_on_disk(self, tmp_path, monkeypatch):
         """Integration: a real file whose shebang interpreter is gone (#692)."""
-        shim = tmp_path / "fake-pp-cli"
+        shim = tmp_path / ("fake-pp-cli.exe" if os.name == "nt" else "fake-pp-cli")
         shim.write_text("#!/nonexistent-interpreter/python3\nprint('hi')\n")
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         monkeypatch.setenv("PATH", str(tmp_path))
@@ -171,12 +173,10 @@ class TestOk:
         assert "2026.06.09" in probe.detail
 
     def test_real_healthy_binary_end_to_end(self, tmp_path, monkeypatch):
-        """Integration: a real executable on a real PATH, no mocks."""
-        binary = tmp_path / "fake-pp-cli"
-        binary.write_text("#!/bin/sh\necho 1.2.3\n")
-        binary.chmod(binary.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}/bin{os.pathsep}/usr/bin")
-        probe = health.probe_dependency("fake-pp-cli")
+        """Integration: run a real interpreter without POSIX shebang assumptions."""
+        binary = str(Path(sys.executable))
+        monkeypatch.setitem(health._VERSION_ARGS, binary, ["-c", "print('1.2.3')"])
+        probe = health.probe_dependency(binary)
         assert probe.status == health.OK
         assert "1.2.3" in probe.detail
         assert probe.prescription == ""
@@ -297,7 +297,8 @@ class TestWindowsPrintingPressCandidates:
             assert health.windows_printing_press_bin_dir() is None
 
     def test_posix_has_no_windows_dir(self, tmp_path):
-        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(tmp_path)}):
+        with mock.patch.object(health, "os", SimpleNamespace(name="posix", environ=os.environ)), \
+             mock.patch.dict(os.environ, {"LOCALAPPDATA": str(tmp_path)}):
             assert health.windows_printing_press_bin_dir() is None
 
     def test_windows_off_path_digg_reports_path_fix(self, tmp_path):

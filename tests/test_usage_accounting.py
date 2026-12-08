@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import sqlite3
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -82,6 +83,10 @@ def test_pending_transport_is_unknown_and_journal_excludes_secrets(journal, monk
         http.post("https://openrouter.ai/api/v1/chat/completions?secret=forbidden-query", {"input": "forbidden-prompt"}, headers={"Authorization": "Bearer forbidden-token"})
     assert usage.read_journal(journal)["cost_unknown"] == 1
     assert b"forbidden" not in journal.read_bytes()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits do not describe Windows ACLs")
+def test_journal_has_posix_secret_permissions(journal):
     assert journal.stat().st_mode & 0o777 == 0o600
 
 
@@ -113,16 +118,17 @@ def test_brightdata_charge_without_usd_remains_unknown(journal, monkeypatch):
 
 
 def test_grok_charge_without_usd_remains_unknown(journal, tmp_path, monkeypatch):
-    monkeypatch.setattr(grok_x, "binary_path", lambda: "/dummy/grok")
+    executable = str(tmp_path / "grok")
+    monkeypatch.setattr(grok_x, "binary_path", lambda: executable)
     monkeypatch.setattr(grok_x, "_stage_child_home", lambda _: str(tmp_path))
     calls = []
 
     def run(cmd, **kwargs):
         calls.append(cmd)
-        if cmd == ["/dummy/grok", "--version"]:
+        if cmd == [executable, "--version"]:
             assert usage.read_journal(journal)["cost_unknown"] == 0
             return subprocess.CompletedProcess(cmd, 0, "grok 1.0.46 (2765805b9442)", "")
-        assert cmd[:3] == ["/dummy/grok", "-p", "topic"]
+        assert cmd[:3] == [executable, "-p", "topic"]
         return subprocess.CompletedProcess(cmd, 0, "{}", "")
 
     monkeypatch.setattr(grok_x.subprocess, "run", run)

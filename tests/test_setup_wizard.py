@@ -657,8 +657,8 @@ class TestWriteSetupConfig:
 class TestWriteApiKey:
     """Tests for write_api_key() — persisting the ScrapeCreators signup key."""
 
-    def test_writes_key_with_secret_permissions(self):
-        """Key is written and the file is 0o600 (owner read/write only)."""
+    def test_writes_key_content(self):
+        """Key content is written on every host; POSIX modes have a separate check."""
         with tempfile.TemporaryDirectory() as tmpdir:
             env_path = Path(tmpdir) / "subdir" / ".env"
 
@@ -667,7 +667,12 @@ class TestWriteApiKey:
             assert result is True
             assert env_path.exists()
             assert "SCRAPECREATORS_API_KEY=sc_live_abcdef123456" in env_path.read_text()
-            assert (env_path.stat().st_mode & 0o777) == 0o600
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits do not describe Windows ACLs")
+    def test_key_file_has_posix_secret_permissions(self, tmp_path):
+        env_path = tmp_path / "dummy-config"
+        assert setup_wizard.write_api_key(env_path, "dummy-key")
+        assert (env_path.stat().st_mode & 0o777) == 0o600
 
     def test_value_round_trips_through_env_loader(self):
         """Persisted key reloads to the exact original value."""
@@ -728,16 +733,12 @@ class TestWriteApiKey:
             assert not env_path.exists()
 
     def test_unwritable_target_returns_false(self):
-        """Unwritable target dir -> False, no exception escapes."""
+        """A denied filesystem write returns False on every host."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            ro_dir = Path(tmpdir) / "ro"
-            ro_dir.mkdir()
-            ro_dir.chmod(0o500)  # no write
-            try:
-                result = setup_wizard.write_api_key(ro_dir / "sub" / ".env", "sc_key")
-                assert result is False
-            finally:
-                ro_dir.chmod(0o700)  # restore so tempdir cleanup succeeds
+            target = Path(tmpdir) / "dummy-config"
+            with patch.object(setup_wizard, "_open_secret_append", side_effect=PermissionError("fixture write denied")):
+                assert setup_wizard.write_api_key(target, "dummy-key") is False
+            assert not target.exists()
 
 
 class TestMaskApiKey:
@@ -969,7 +970,7 @@ class TestGetSetupStatusText:
                    "env_written": False}
         text = setup_wizard.get_setup_status_text(results)
         assert "not on PATH" in text
-        assert "$HOME/.local/bin" in text
+        assert (str(home / ".local" / "bin") if os.name == "nt" else "$HOME/.local/bin") in text
         assert "now active" not in text.lower()
 
     def test_status_text_digg_installed_off_path_legacy_go_bin(self):
@@ -981,7 +982,7 @@ class TestGetSetupStatusText:
                    "digg_path": digg_path,
                    "env_written": False}
         text = setup_wizard.get_setup_status_text(results)
-        assert "$HOME/go/bin" in text
+        assert (str(home / "go" / "bin") if os.name == "nt" else "$HOME/go/bin") in text
         assert ".local/bin" not in text
 
     def test_status_text_digg_installed_off_path_missing_path(self):

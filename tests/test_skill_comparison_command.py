@@ -2,22 +2,44 @@
 
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import last30days as cli
 import pytest
 from lib import planner
+
 from tests.skill_contract import reference_text
+
+
+def _shell_path(*prepend: Path) -> str:
+    # os.defpath on Windows does not include Git Bash's core utilities.
+    # Keep the test PATH bounded to the tools the documented recipe needs.
+    directories = [str(directory) for directory in prepend]
+    for name in ("bash", "sh", "cat", "rm", "touch", "mktemp"):
+        executable = shutil.which(name)
+        assert executable, f"comparison fixture requires {name}"
+        directory = str(Path(executable).parent)
+        if directory not in directories:
+            directories.append(directory)
+    return os.pathsep.join(directories)
+
+
+def _bash_args(command: str, directory: Path, *, noclobber: bool = False) -> list[str]:
+    # Passing JSON-bearing shell source through Windows argv adds an escaping
+    # layer before bash -c. A script file preserves the documented recipe bytes.
+    script = directory / "comparison-command.sh"
+    script.write_text(command, encoding="utf-8", newline="\n")
+    return [shutil.which("bash"), "-eC" if noclobber else "-e", script.as_posix()]
 
 
 def _command(text: str, heading: str) -> str:
     section = text.split(f"### {heading}\n", 1)[1]
-    block = re.search(r"```bash\n(.*?)\n```", section, re.S)
+    block = re.search(r"```bash\n(.*?)\n```", section, re.DOTALL)
     assert block is not None
     return block[1]
 
@@ -25,9 +47,12 @@ def _command(text: str, heading: str) -> str:
 def test_host_comparison_plan_covers_only_the_main_entity():
     research = reference_text("research-runbook")
     planning = research.split("## Step 0.75: Generate Query Plan", 1)[1].split(
-        "## Research Execution", 1,
+        "## Research Execution",
+        1,
     )[0]
-    rule = next(line for line in planning.splitlines() if line.startswith('- For comparison ('))
+    rule = next(
+        line for line in planning.splitlines() if line.startswith("- For comparison (")
+    )
     assert "TOPIC_A only" in rule
     assert "`comparison.md`" in rule
     assert "peer sub-runs plan independently" in rule
@@ -36,7 +61,9 @@ def test_host_comparison_plan_covers_only_the_main_entity():
 
     comparison = reference_text("comparison")
     assert "for **TOPIC_A only**, not the whole vs-string" in comparison
-    assert "**When host web search is available, do WebSearch supplements**" in comparison
+    assert (
+        "**When host web search is available, do WebSearch supplements**" in comparison
+    )
     assert "`{TOPIC_A} vs {TOPIC_B} comparison {YEAR}`" in comparison
 
 
@@ -50,26 +77,34 @@ def test_comparison_command_preserves_stdin_plan_and_cleans_up_peer_plan(tmp_pat
         "intent": "general",
         "freshness_mode": "balanced_recent",
         "cluster_mode": "story",
-        "subqueries": [{
-            "search_query": "Main Widget " + untrusted,
-            "ranking_query": "Main Widget people's experience",
-            "sources": ["reddit"],
-        }],
+        "subqueries": [
+            {
+                "search_query": "Main Widget " + untrusted,
+                "ranking_query": "Main Widget people's experience",
+                "sources": ["reddit"],
+            }
+        ],
     }
     peer_plan = {
         "Peer Widget": {
-            "x_handle": "peer_handle", "subreddits": ["peer_sub", "peer_extra"],
-            "github_user": "peer_github", "context": quoted_context + " " + untrusted,
+            "x_handle": "peer_handle",
+            "subreddits": ["peer_sub", "peer_extra"],
+            "github_user": "peer_github",
+            "context": quoted_context + " " + untrusted,
         },
         "Peer Three": {
-            "x_handle": "third_handle", "subreddits": ["third_sub"],
-            "github_user": "third_github", "context": "McDonald's `literal backticks`",
+            "x_handle": "third_handle",
+            "subreddits": ["third_sub"],
+            "github_user": "third_github",
+            "context": "McDonald's `literal backticks`",
         },
     }
     replacements = {
         "QUERY_PLAN_JSON": json.dumps(main_plan),
         "COMPETITORS_PLAN_JSON": json.dumps(peer_plan),
-        "TOPIC_A": main_topic, "TOPIC_B": "Peer Widget", "TOPIC_C": "Peer Three",
+        "TOPIC_A": main_topic,
+        "TOPIC_B": "Peer Widget",
+        "TOPIC_C": "Peer Three",
         "TOPIC_A_HANDLE": f"main_handle$(touch {shlex.quote(str(marker))})",
         "TOPIC_A_RELATED": "main_partner",
         "TOPIC_A_SUBS": "main_sub",
@@ -103,7 +138,7 @@ def test_comparison_command_preserves_stdin_plan_and_cleans_up_peer_plan(tmp_pat
     (binaries / "mktemp").write_text(
         "#!/bin/sh\n"
         'case "$1" in *XXXXXX) ;; *) echo "BSD mktemp requires trailing XXXXXX" >&2; exit 1;; esac\n'
-        f"exec {shlex.quote(mktemp)} \"$@\"\n"
+        f'exec {shlex.quote(mktemp)} "$@"\n'
     )
     (binaries / "mktemp").chmod(0o755)
     temporary = tmp_path / "temporary plans"
@@ -112,11 +147,14 @@ def test_comparison_command_preserves_stdin_plan_and_cleans_up_peer_plan(tmp_pat
     envelope_dir.mkdir()
     (envelope_dir / "main.json").write_text("{}", encoding="utf-8")
     parent_trap_marker = tmp_path / "parent trap ran"
-    command = 'trap \'rm -rf "$X_POSTS_DIR"; touch "$PARENT_TRAP_MARKER"\' EXIT\n' + command
+    command = (
+        'trap \'rm -rf "$X_POSTS_DIR"; touch "$PARENT_TRAP_MARKER"\' EXIT\n' + command
+    )
     result = subprocess.run(
-        ["bash", "-eC", "-c", command], cwd=tmp_path,
+        _bash_args(command, tmp_path, noclobber=True),
+        cwd=tmp_path,
         env={
-            "PATH": str(binaries) + os.pathsep + os.defpath,
+            "PATH": _shell_path(binaries),
             "HOME": str(tmp_path / "home"),
             "SKILL_DIR": str(installed),
             "LAST30DAYS_PYTHON": str(interpreter),
@@ -125,14 +163,17 @@ def test_comparison_command_preserves_stdin_plan_and_cleans_up_peer_plan(tmp_pat
             "X_POSTS_DIR": str(envelope_dir),
             "PARENT_TRAP_MARKER": str(parent_trap_marker),
         },
-        text=True, capture_output=True, timeout=15,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
     )
     assert not marker.exists(), "plan content executed as shell code"
     assert result.returncode == 0, result.stderr
     calls = [json.loads(line) for line in capture.read_text().splitlines()]
     assert len(calls) == 1
     call = calls[0]
-    assert call["args"][0] == str(installed / "scripts" / "last30days.py")
+    assert Path(call["args"][0]) == installed / "scripts" / "last30days.py"
     assert call["args"][1] == main_topic + " vs Peer Widget vs Peer Three"
     assert f"--x-handle=main_handle$(touch {shlex.quote(str(marker))})" in call["args"]
     assert "--x-related=main_partner" in call["args"]
@@ -140,7 +181,7 @@ def test_comparison_command_preserves_stdin_plan_and_cleans_up_peer_plan(tmp_pat
     parsed = cli.build_parser().parse_args(call["args"][1:])
     assert parsed.emit == "compact"
     assert parsed.plan == "-"
-    assert parsed.competitors_plan == call["peer_path"]
+    assert Path(parsed.competitors_plan) == Path(call["peer_path"])
     assert call["plans"][0] == main_plan
     planner.validate_external_plan(call["plans"][0])
     assert call["plans"][1] == peer_plan
@@ -173,14 +214,18 @@ def test_no_web_search_comparison_command_uses_engine_planning(tmp_path, peers):
     )
     interpreter.chmod(0o755)
     result = subprocess.run(
-        ["bash", "-ec", command], cwd=tmp_path,
+        _bash_args(command, tmp_path),
+        cwd=tmp_path,
         env={
-            "PATH": os.defpath,
+            "PATH": _shell_path(),
             "SKILL_DIR": str(installed),
             "LAST30DAYS_PYTHON": str(interpreter),
             "LAST30DAYS_MEMORY_DIR": str(tmp_path / "saved research"),
         },
-        text=True, capture_output=True, timeout=15,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
     )
     assert not marker.exists(), "comparison topic executed as shell code"
     assert result.returncode == 0, result.stderr
@@ -196,7 +241,9 @@ def test_no_web_search_comparison_command_uses_engine_planning(tmp_path, peers):
 def test_no_web_grok_bot_comparison_passes_connector_posts_without_host_plan(tmp_path):
     text = reference_text("comparison")
     command = _command(text, "Without host web search")
-    command = command.replace("{TOPIC_A} vs {TOPIC_B} vs {TOPIC_C}", "Main Brand vs Peer Brand")
+    command = command.replace(
+        "{TOPIC_A} vs {TOPIC_B} vs {TOPIC_C}", "Main Brand vs Peer Brand"
+    )
     envelope_dir = tmp_path / "X envelopes"
     envelope_dir.mkdir()
     main_posts = envelope_dir / "main.json"
@@ -205,7 +252,8 @@ def test_no_web_grok_bot_comparison_passes_connector_posts_without_host_plan(tmp
         path.write_text("{}", encoding="utf-8")
     peer_plan = {
         "Main Brand": {
-            "x_posts": str(main_posts), "x_handle": "main_brand",
+            "x_posts": str(main_posts),
+            "x_handle": "main_brand",
             "x_related": ["main_partner"],
         },
         "Peer Brand": {"x_posts": str(peer_posts), "x_handle": "peer_brand"},
@@ -214,7 +262,9 @@ def test_no_web_grok_bot_comparison_passes_connector_posts_without_host_plan(tmp
     command = command.replace("{TOPIC_A_HANDLE}", "main_brand")
     command = command.replace("{TOPIC_A_RELATED}", "main_partner")
     parent_trap_marker = tmp_path / "parent trap ran"
-    command = 'trap \'rm -rf "$X_POSTS_DIR"; touch "$PARENT_TRAP_MARKER"\' EXIT\n' + command
+    command = (
+        'trap \'rm -rf "$X_POSTS_DIR"; touch "$PARENT_TRAP_MARKER"\' EXIT\n' + command
+    )
 
     installed = tmp_path / "installed skill"
     (installed / "scripts").mkdir(parents=True)
@@ -236,9 +286,10 @@ def test_no_web_grok_bot_comparison_passes_connector_posts_without_host_plan(tmp
     temporary = tmp_path / "temporary plans"
     temporary.mkdir()
     result = subprocess.run(
-        ["bash", "-eC", "-c", command], cwd=tmp_path,
+        _bash_args(command, tmp_path, noclobber=True),
+        cwd=tmp_path,
         env={
-            "PATH": os.defpath,
+            "PATH": _shell_path(),
             "SKILL_DIR": str(installed),
             "LAST30DAYS_PYTHON": str(interpreter),
             "LAST30DAYS_MEMORY_DIR": str(tmp_path / "saved research"),
@@ -248,7 +299,10 @@ def test_no_web_grok_bot_comparison_passes_connector_posts_without_host_plan(tmp
             "PARENT_TRAP_MARKER": str(parent_trap_marker),
             "TMPDIR": str(temporary),
         },
-        text=True, capture_output=True, timeout=15,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     call = json.loads(capture.read_text())
@@ -258,7 +312,7 @@ def test_no_web_grok_bot_comparison_passes_connector_posts_without_host_plan(tmp
     assert parsed.x_posts is None
     assert parsed.x_handle == "main_brand"
     assert parsed.x_related == "main_partner"
-    assert parsed.competitors_plan == call["path"]
+    assert Path(parsed.competitors_plan) == Path(call["path"])
     assert call["plan"] == peer_plan
     assert not Path(call["path"]).exists()
     assert list(temporary.iterdir()) == []
